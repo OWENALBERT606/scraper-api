@@ -48,6 +48,8 @@ export interface Source {
   missingEpisodes?(series: ExistingSeries[], note: (message: string) => void): Promise<string[]>;
   /** category id -> genre name for sources that give genres as categories */
   sections(): Promise<Map<number, string>>;
+  /** reorders ids before importing (e.g. popular genres and series first) */
+  order?(ids: string[]): string[];
 }
 
 const GENRE_BY_SECTION: Record<string, string> = {
@@ -185,6 +187,18 @@ const numericTmdb = (v: string | undefined): string | undefined => (v && /^\d+$/
 export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
   // filled while discovering, so reading a detail later needs no further request
   const details = new Map<string, SourceDetail>();
+  // what the import order needs: series before films, and popular genres before the rest
+  const meta = new Map<string, { series: boolean; priority: boolean }>();
+
+  const priorityEnv = env.MLEGACYTV_PRIORITY_GENRES;
+  const priorityWords = (priorityEnv === undefined ? "action,adventure,thriller,family,horror,mystery,detective" : priorityEnv)
+    .split(",")
+    .map((g) => normalizeTitle(g))
+    .filter(Boolean);
+  const isPriorityGenre = (genres: string[] | undefined, category: string | undefined): boolean => {
+    const names = [...(genres ?? []), category ?? ""].map((g) => normalizeTitle(g)).filter(Boolean);
+    return priorityWords.some((word) => names.some((name) => name === word || name.includes(word)));
+  };
 
   /** Every usable episode of a series, with the numbers and detail the importer needs. */
   const seriesEpisodes = (full: mltv.MLTVSeriesDetail) => {
@@ -195,8 +209,10 @@ export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
       season.episodes.forEach((ep, ei) => {
         if (!ep.playingurl || ep.published === false) return;
         const episodeNumber = ep.order ?? ei + 1;
+        const id = `e:${ep.id}`;
+        meta.set(id, { series: true, priority: isPriorityGenre(full.genre, full.category) });
         out.push({
-          id: `e:${ep.id}`,
+          id,
           season: seasonNumber,
           episode: episodeNumber,
           detail: {
@@ -237,6 +253,7 @@ export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
 
     async discover(note) {
       details.clear();
+      meta.clear();
       const PAGE = 1000;
 
       // films
@@ -244,7 +261,9 @@ export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
         const page = await mltv.fetchCatalog({ type: "movies", limit: PAGE, offset });
         for (const m of page.movies) {
           if (!m.playingurl) continue;
-          details.set(`m:${m.id}`, {
+          const id = `m:${m.id}`;
+          meta.set(id, { series: false, priority: isPriorityGenre(m.genre, m.category) });
+          details.set(id, {
             title: m.title,
             vj: m.vj_name,
             playingurl: m.playingurl,
@@ -341,6 +360,21 @@ export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
         return { title: m.title, vj: m.vj_name, playingurl: await mltv.resolvePlaybackUrl(m.playingurl), duration: mins(m.duration), image: m.cover || m.image, description: m.overview, genreName: m.genre[0] || m.category || undefined, year: m.year, tmdbId: numericTmdb(m.tmdb_id), isFilm: true };
       }
       return null;
+    },
+
+    order(ids) {
+      // series first (as before), and within series/films the popular genres ahead of the rest
+      const bucket = (id: string): number => {
+        const known = meta.get(id);
+        const series = known ? known.series : id.startsWith("e:") || id.startsWith("s:");
+        const priority = known ? known.priority : false;
+        if (series) return priority ? 0 : 1;
+        return priority ? 2 : 3;
+      };
+      return ids
+        .map((id, index) => ({ id, index, bucket: bucket(id) }))
+        .sort((a, b) => a.bucket - b.bucket || a.index - b.index)
+        .map((entry) => entry.id);
     },
 
     sections: async () => new Map<number, string>(),

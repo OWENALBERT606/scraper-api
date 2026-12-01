@@ -273,11 +273,25 @@ export class Importer {
         }
       }
       if (this.source.name === "mlegacytv") {
-        found.ids = this.media === "all" ? orderMlegacyIds(found.ids) : found.ids.filter((id) => mediaForId(id, this.source.name) === this.media);
+        const relevant = this.media === "all" ? found.ids : found.ids.filter((id) => mediaForId(id, this.source.name) === this.media);
+        found.ids = this.source.order ? this.source.order(relevant) : orderMlegacyIds(relevant);
       }
       const fresh = found.ids.filter((id) => !ledger.imported[id] && (ledger.failed[id]?.attempts ?? 0) < MAX_ATTEMPTS);
+      // titles that used up their attempts never get another look unless retried; do that by themselves (after the
+      // new ones, so fresh content still goes first) instead of waiting for someone to press "Retry failed"
+      let stuck: string[] = [];
+      if (!this.dryRun && this.cfg.autoRetryFailed) {
+        stuck = found.ids.filter((id) => !ledger.imported[id] && (ledger.failed[id]?.attempts ?? 0) >= MAX_ATTEMPTS);
+        if (stuck.length) {
+          for (const id of stuck) delete ledger.failed[id];
+          await this.writeLedger(ledger);
+        }
+      }
+      const queue = stuck.length ? [...fresh, ...stuck] : fresh;
       const scope = this.media === "series" ? "series episodes" : this.media === "movies" ? "films" : "titles";
-      this.message = `${found.ids.length} ${scope} found, ${found.ids.length - fresh.length} already handled earlier. Checking the rest…`;
+      this.message = stuck.length
+        ? `${fresh.length} new ${scope}, retrying ${stuck.length} stuck. Checking them…`
+        : `${found.ids.length} ${scope} found, ${found.ids.length - fresh.length} already handled earlier. Checking the rest…`;
 
       const sections = await this.sectionGenres();
       const genreOverrides = await this.loadGenreOverrides();
@@ -286,13 +300,13 @@ export class Importer {
       const limit = opts.limit && opts.limit > 0 ? opts.limit : Infinity;
       const worker = async () => {
         while (!this.stopRequested) {
-          const id = fresh[next++];
+          const id = queue[next++];
           if (id === undefined) return;
           const imported = [...this.items.values()].filter((i) => i.status === "imported" || i.status === "ready").length;
           if (imported >= limit) return;
           await this.processOne(id, found.groupSize.get(id) ?? 1, sections, genreOverrides, ledger).catch(() => undefined);
           done++;
-          this.message = `${done} of ${fresh.length} checked`;
+          this.message = `${done} of ${queue.length} checked`;
         }
       };
       await Promise.all(Array.from({ length: this.dryRun ? 4 : this.cfg.concurrency }, worker));

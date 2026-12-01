@@ -219,6 +219,61 @@ test("Mlegacy series episodes are queued before films in an all-media run", () =
   assert.deepEqual(orderMlegacyIds([]), []);
 });
 
+async function runWithStuckTitle(autoRetry: boolean) {
+  const dataDir = path.join(os.tmpdir(), `data-test-autoretry-${randomUUID()}`);
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.writeFile(
+    path.join(dataDir, "import-ledger.json"),
+    JSON.stringify({ imported: {}, failed: { stuck: { attempts: 3, reason: "boom", at: new Date().toISOString() } } })
+  );
+  const seen: string[] = [];
+  const source: Source = {
+    name: "freewatch",
+    label: "Test",
+    referer: "",
+    missing: () => [],
+    discover: async () => ({ ids: ["stuck", "fresh"], groupSize: new Map() }),
+    detail: async (id) => {
+      seen.push(id);
+      return { title: "Some Film", vj: "Junior", playingurl: "https://x.test/f.mp4", isFilm: true };
+    },
+    sections: async () => new Map(),
+  };
+  const platform = {
+    signIn: async () => undefined,
+    findVj: async () => ({ id: "v1", name: "Junior" }),
+    checkTitle: async () => ({ duplicate: false, existsAnyVj: false }),
+    searchTmdb: async () => [],
+    enrich: async () => null,
+    ensureGenre: async () => ({ id: "g1", name: "Thriller" }),
+    ensureYear: async () => ({ id: "y1", value: 2020 }),
+    createMovie: async () => ({ id: "m1" }),
+  } as unknown as Platform;
+  const importer = new Importer(
+    {
+      PLATFORM_API_URL: "http://x.test/api/v1",
+      PLATFORM_EMAIL: "a@b.c",
+      PLATFORM_PASSWORD: "pw",
+      IMPORT_DATA_DIR: dataDir,
+      IMPORT_AUTO_RETRY_FAILED: autoRetry ? "true" : "false",
+    },
+    { platform, store: {} as unknown as B2Store, source }
+  );
+  const result = await importer.run({});
+  await fs.rm(dataDir, { recursive: true, force: true });
+  return { seen, result };
+}
+
+test("a stuck title is retried automatically, after the new ones", async () => {
+  const on = await runWithStuckTitle(true);
+  assert.deepEqual(on.seen, ["fresh", "stuck"]);
+  assert.equal(on.result.counts.imported, 2);
+
+  const off = await runWithStuckTitle(false);
+  assert.deepEqual(off.seen, ["fresh"]);
+  assert.equal(off.result.counts.imported, 1);
+});
+
 function mediaImporter(id: string, detail: { title: string; playingurl: string; isFilm?: boolean; episode?: { base: string; season: number; episode: number } }): Importer {
   const source: Source = {
     name: "freewatch",

@@ -20,6 +20,8 @@ export interface ImportConfig {
   dataDir: string;
   /** run the import automatically every N minutes (0 = only when asked) */
   autorunMinutes: number;
+  /** automatically retry titles that used up their attempts, after any new ones (default on) */
+  autoRetryFailed: boolean;
 }
 
 function num(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -63,6 +65,7 @@ export function loadImportConfig(env: NodeJS.ProcessEnv = process.env): { config
     series: flag(env, "IMPORT_SERIES", true),
     dataDir: clean(env.IMPORT_DATA_DIR) || path.join(process.cwd(), "data"),
     autorunMinutes: num(env, "IMPORT_AUTORUN_MINUTES", 0),
+    autoRetryFailed: flag(env, "IMPORT_AUTO_RETRY_FAILED", true),
   };
   const need: [string, string][] = [
     ["PLATFORM_API_URL", config.platformUrl],
