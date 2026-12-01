@@ -166,9 +166,12 @@ async function apiJson<T>(path: string): Promise<T> {
     try {
       const res = await fetch(`${API}${path}`, { headers: HEADERS, signal: controller.signal });
       if (!res.ok) {
+        // 403/429 from the site's firewall are usually momentary (rate limiting): retry them after a pause.
+        const retryable = res.status === 403 || res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500;
         const error = Object.assign(new Error(`FreeWatch API ${path} → ${res.status}`), {
-          // a 4xx (other than rate limiting) is a real answer: retrying will not change it
-          fatal: res.status < 500 && res.status !== 429,
+          fatal: !retryable,
+          status: res.status,
+          retryAfter: Number(res.headers.get("retry-after")) || 0,
         });
         throw error;
       }
@@ -176,7 +179,11 @@ async function apiJson<T>(path: string): Promise<T> {
     } catch (e) {
       lastError = e;
       if ((e as { fatal?: boolean }).fatal) throw e;
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 500 * attempt));
+      if (attempt < 3) {
+        const err = e as { status?: number; retryAfter?: number };
+        const wait = err.retryAfter ? err.retryAfter * 1000 : (err.status === 403 || err.status === 429 ? 2_000 : 500) * attempt;
+        await new Promise((r) => setTimeout(r, wait));
+      }
     } finally {
       clearTimeout(timer);
     }

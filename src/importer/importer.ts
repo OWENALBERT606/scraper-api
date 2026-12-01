@@ -252,16 +252,7 @@ export class Importer {
         found = { ids, groupSize };
       } else {
         found = await this.discover();
-        if (this.source.name === "freewatch" && this.cfg.series && !this.stopRequested) {
-          // FreeWatch's search only finds a few episodes at a time, so fill existing series from it as well
-          const missing = await this.missingEpisodes();
-          const all = new Set(found.ids);
-          for (const id of missing) {
-            all.add(id);
-            found.groupSize.set(id, Math.max(found.groupSize.get(id) ?? 0, 2));
-          }
-          found.ids = [...all];
-        } else if (this.source.name === "mlegacytv" && this.cfg.series && this.media !== "movies" && !this.stopRequested) {
+        if (this.source.name === "mlegacytv" && this.cfg.series && this.media !== "movies" && !this.stopRequested) {
           // MlegacyTV: fill every gap in series already on the platform before adding new series or films
           this.message = "Looking for missing episodes in existing series…";
           const missing = await this.missingEpisodes();
@@ -372,6 +363,7 @@ export class Importer {
       const isEpisode = Boolean(detail.episode) || (!detail.isFilm && !looksLikeFilm(detail.title || "", groupSize));
       if (this.media === "series" && !isEpisode) return skip("Film skipped (series-only run)");
       if (this.media === "movies" && isEpisode) return skip("Episode skipped (movies-only run)");
+      if (isEpisode && this.source.name === "freewatch") return skip("FreeWatch imports films only");
       if (isEpisode) {
         if (!this.cfg.series) return skip("It looks like a series episode, not a film (series import is off)");
         return await this.processEpisode(item, detail, ledger, sections, overrides, skip);

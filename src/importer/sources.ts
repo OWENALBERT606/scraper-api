@@ -1,4 +1,4 @@
-import { baseKey, fetchDashboard, fetchMovieDetail, searchContent, seasonEpisode, seriesBase } from "../scrapers/freewatch";
+import { fetchDashboard, fetchMovieDetail, searchContent } from "../scrapers/freewatch";
 import * as mltv from "../scrapers/mlegacytv";
 import { cleanVj, normalizeTitle } from "./parse";
 
@@ -94,10 +94,12 @@ export function freewatchSource(): Source {
     missing: () => [],
 
     async discover(note) {
+      // FreeWatch is a films-only source here: its series rows (and their episodes) are left alone.
       const ids = new Set<number>();
-      const groupSize = new Map<string, number>();
       try {
-        for (const m of (await fetchDashboard()).movies) ids.add(Number(m.id));
+        for (const m of (await fetchDashboard()).movies) {
+          if (!m.is_series) ids.add(Number(m.id));
+        }
       } catch (e) {
         note(`The home page could not be read (${e instanceof Error ? e.message : e}); using search only`);
       }
@@ -108,54 +110,9 @@ export function freewatchSource(): Source {
         for (const r of results) {
           if (r.status !== "fulfilled") continue;
           for (const m of r.value.movies ?? []) ids.add(Number(m.id));
-          for (const s of r.value.series ?? []) {
-            for (const ep of s.episodes ?? []) {
-              ids.add(Number(ep.id));
-              groupSize.set(String(ep.id), Math.max(groupSize.get(String(ep.id)) ?? 0, s.episodes.length));
-            }
-          }
         }
       }
-      return { ids: [...ids].filter((n) => Number.isFinite(n) && n > 0).map(String), groupSize };
-    },
-
-    async missingEpisodes(series, note) {
-      const ids = new Set<string>();
-      let checked = 0;
-      let next = 0;
-      const worker = async () => {
-        for (;;) {
-          const s = series[next++];
-          if (!s) return;
-          note(`Checking existing series for missing episodes (${++checked} of ${series.length})…`);
-          try {
-            const key = baseKey(s.title);
-            const vjKey = normalizeTitle(cleanVj(s.vjName));
-            const maxSeason = Math.max(1, ...s.tree.keys());
-            const base = seriesBase(s.title) || s.title;
-            // the source's search shows only a few results, so ask for the series and for each of its seasons
-            const queries = [base, ...Array.from({ length: Math.min(8, maxSeason + 1) }, (_, i) => `${base} season ${i + 1}`)];
-            const seen = new Set<number>();
-            for (const q of queries) {
-              const res = await searchContent(q).catch(() => null);
-              for (const g of res?.series ?? []) {
-                for (const ep of g.episodes ?? []) {
-                  const title = ep.title || g.title || "";
-                  if (baseKey(title) !== key || normalizeTitle(cleanVj(ep.vj)) !== vjKey) continue;
-                  const [sn, en] = seasonEpisode(title);
-                  if (!en || seen.has(Number(ep.id))) continue;
-                  seen.add(Number(ep.id));
-                  if (!s.tree.get(sn || 1)?.episodes.has(en)) ids.add(String(ep.id));
-                }
-              }
-            }
-          } catch {
-            /* this series is checked again on the next run */
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: 4 }, worker));
-      return [...ids];
+      return { ids: [...ids].filter((n) => Number.isFinite(n) && n > 0).map(String), groupSize: new Map<string, number>() };
     },
 
     detail: (id) => fetchMovieDetail(id),
