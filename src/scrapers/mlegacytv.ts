@@ -40,7 +40,7 @@ interface TokenResult {
   accountIndex: number;
 }
 
-const MAX_ACCOUNTS = 50;
+const MAX_ACCOUNTS = Math.max(1, Math.floor(Number(env("MLEGACYTV_MAX_ACCOUNTS")) || 500));
 const ACCOUNT_COOLDOWN_MS = 10 * 60_000;
 const PLAYBACK_API = "https://mlegacytv.com/api/playback-url";
 
