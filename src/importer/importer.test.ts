@@ -288,6 +288,44 @@ test("fill existing series queues only the episodes the platform is missing", as
   assert.match(result.items[0]?.reason ?? "", /season 2 episode 1/);
 });
 
+test("a normal MlegacyTV run fills existing-series gaps before new series and films", async () => {
+  const seen: string[] = [];
+  const details: Record<string, { title: string; vj?: string; playingurl: string; isFilm?: boolean; episode?: { base: string; season: number; episode: number } }> = {
+    "e:gap": { title: "Queen of the South S2 E1", vj: "Junior", playingurl: "https://x.test/gap.mp4", episode: { base: "Queen of the South", season: 2, episode: 1 } },
+    "e:new": { title: "Brand New Show S1 E1", vj: "Junior", playingurl: "https://x.test/new.mp4", episode: { base: "Brand New Show", season: 1, episode: 1 } },
+    "m:1": { title: "Some Film", vj: "Junior", playingurl: "https://x.test/film.mp4", isFilm: true },
+  };
+  const source: Source = {
+    name: "mlegacytv",
+    label: "Test",
+    referer: "",
+    missing: () => [],
+    discover: async () => ({ ids: ["m:1", "e:new", "e:gap"], groupSize: new Map() }),
+    detail: async (id) => {
+      seen.push(id);
+      return details[id] ?? null;
+    },
+    sections: async () => new Map(),
+    missingEpisodes: async () => ["e:gap"],
+  };
+  const platform = {
+    signIn: async () => undefined,
+    listSeries: async () => [],
+    findVj: async () => null,
+    checkTitle: async () => ({ duplicate: false, existsAnyVj: false }),
+    searchTmdb: async () => [],
+    searchTmdbSeries: async () => [],
+    findSeries: async () => null,
+  } as unknown as Platform;
+  const importer = new Importer(
+    { PLATFORM_API_URL: "http://x.test/api/v1", PLATFORM_EMAIL: "a@b.c", PLATFORM_PASSWORD: "pw", IMPORT_DATA_DIR: `data-test-order-${randomUUID()}` },
+    { platform, store: {} as unknown as B2Store, source }
+  );
+  const result = await importer.run({ dryRun: true });
+  assert.deepEqual(seen, ["e:gap", "e:new", "m:1"]);
+  assert.equal(result.counts.ready, 3);
+});
+
 function genreOverrideImporter(dataDir: string, inline?: string) {
   const genres: string[] = [];
   let payload: Record<string, unknown> | null = null;

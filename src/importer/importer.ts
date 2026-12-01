@@ -31,7 +31,7 @@ export function mediaForId(id: string, source: Source["name"]): Exclude<ImportMe
   return "movies";
 }
 
-/** Series episodes are migrated first at MlegacyTV; films are queued behind them. */
+/** Series episodes are migrated first at MlegacyTV (existing-series gaps ahead of new series); films are queued behind them. */
 export function orderMlegacyIds(ids: string[]): string[] {
   const movies: string[] = [];
   const series: string[] = [];
@@ -261,6 +261,15 @@ export class Importer {
             found.groupSize.set(id, Math.max(found.groupSize.get(id) ?? 0, 2));
           }
           found.ids = [...all];
+        } else if (this.source.name === "mlegacytv" && this.cfg.series && this.media !== "movies" && !this.stopRequested) {
+          // MlegacyTV: fill every gap in series already on the platform before adding new series or films
+          this.message = "Looking for missing episodes in existing series…";
+          const missing = await this.missingEpisodes();
+          if (missing.length) {
+            const all = new Set(missing); // missing episodes first, then everything else the source has
+            for (const id of found.ids) all.add(id);
+            found.ids = [...all];
+          }
         }
       }
       if (this.source.name === "mlegacytv") {
