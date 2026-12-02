@@ -24,6 +24,7 @@ import { GenreOverrides, emptyGenreOverrides, genreOverrideFor, mergeGenreOverri
 
 export type ItemStatus = "queued" | "checking" | "ready" | "downloading" | "saving" | "imported" | "skipped" | "failed";
 export type ImportMedia = "all" | "movies" | "series";
+export type ImportPriority = "movies" | "series";
 
 /** MlegacyTV ids say what they are; FreeWatch falls back to the group size during processing. */
 export function mediaForId(id: string, source: Source["name"]): Exclude<ImportMedia, "all"> {
@@ -31,12 +32,12 @@ export function mediaForId(id: string, source: Source["name"]): Exclude<ImportMe
   return "movies";
 }
 
-/** Series episodes are migrated first at MlegacyTV (existing-series gaps ahead of new series); films are queued behind them. */
-export function orderMlegacyIds(ids: string[]): string[] {
+/** Films come first by default at MlegacyTV; choose "series" to put episodes ahead of films instead. */
+export function orderMlegacyIds(ids: string[], priority: ImportPriority = "movies"): string[] {
   const movies: string[] = [];
   const series: string[] = [];
   for (const id of ids) (mediaForId(id, "mlegacytv") === "series" ? series : movies).push(id);
-  return [...series, ...movies];
+  return priority === "series" ? [...series, ...movies] : [...movies, ...series];
 }
 
 export interface ImportItem {
@@ -64,6 +65,8 @@ export interface RunOptions {
   retryFailed?: boolean;
   /** restrict a run to films, series episodes, or both */
   media?: ImportMedia;
+  /** which comes first in a run that imports both: films (default) or series episodes */
+  priority?: ImportPriority;
   /** only look for episodes missing from series that already exist on the platform */
   fillExisting?: boolean;
 }
@@ -77,6 +80,7 @@ export interface ImportStatus {
   running: boolean;
   dryRun: boolean;
   media: ImportMedia;
+  priority: ImportPriority;
   startedAt?: string;
   finishedAt?: string;
   message: string;
@@ -111,6 +115,7 @@ export class Importer {
   private stopRequested = false;
   private dryRun = false;
   private media: ImportMedia = "all";
+  private priority: ImportPriority = "movies";
   private startedAt?: string;
   private finishedAt?: string;
   private message = "Idle";
@@ -144,6 +149,7 @@ export class Importer {
       running: this.running,
       dryRun: this.dryRun,
       media: this.media,
+      priority: this.priority,
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
       message: this.message,
@@ -229,6 +235,7 @@ export class Importer {
     this.stopRequested = false;
     this.dryRun = !!opts.dryRun;
     this.media = opts.media === "movies" || opts.media === "series" ? opts.media : "all";
+    if (opts.priority === "movies" || opts.priority === "series") this.priority = opts.priority;
     this.startedAt = new Date().toISOString();
     this.finishedAt = undefined;
     this.items.clear();
@@ -253,7 +260,7 @@ export class Importer {
       } else {
         found = await this.discover();
         if (this.source.name === "mlegacytv" && this.cfg.series && this.media !== "movies" && !this.stopRequested) {
-          // MlegacyTV: fill every gap in series already on the platform before adding new series or films
+          // MlegacyTV: also pick up every gap in series already on the platform (ordered with the rest below)
           this.message = "Looking for missing episodes in existing series…";
           const missing = await this.missingEpisodes();
           if (missing.length) {
@@ -265,7 +272,7 @@ export class Importer {
       }
       if (this.source.name === "mlegacytv") {
         const relevant = this.media === "all" ? found.ids : found.ids.filter((id) => mediaForId(id, this.source.name) === this.media);
-        found.ids = this.source.order ? this.source.order(relevant) : orderMlegacyIds(relevant);
+        found.ids = this.source.order ? this.source.order(relevant, this.priority) : orderMlegacyIds(relevant, this.priority);
       }
       const fresh = found.ids.filter((id) => !ledger.imported[id] && (ledger.failed[id]?.attempts ?? 0) < MAX_ATTEMPTS);
       // titles that used up their attempts never get another look unless retried; do that by themselves (after the

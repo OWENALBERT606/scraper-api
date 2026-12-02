@@ -1,6 +1,7 @@
 import { fetchDashboard, fetchMovieDetail, searchContent } from "../scrapers/freewatch";
 import * as mltv from "../scrapers/mlegacytv";
 import { cleanVj, normalizeTitle } from "./parse";
+import type { ImportPriority } from "./importer";
 
 /** What the importer needs to know about one film or one series episode, whichever site it came from. */
 export interface SourceDetail {
@@ -48,8 +49,8 @@ export interface Source {
   missingEpisodes?(series: ExistingSeries[], note: (message: string) => void): Promise<string[]>;
   /** category id -> genre name for sources that give genres as categories */
   sections(): Promise<Map<number, string>>;
-  /** reorders ids before importing (e.g. popular genres and series first) */
-  order?(ids: string[]): string[];
+  /** reorders ids before importing (e.g. popular genres and the chosen media first) */
+  order?(ids: string[], priority: ImportPriority): string[];
 }
 
 const GENRE_BY_SECTION: Record<string, string> = {
@@ -144,7 +145,7 @@ const numericTmdb = (v: string | undefined): string | undefined => (v && /^\d+$/
 export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
   // filled while discovering, so reading a detail later needs no further request
   const details = new Map<string, SourceDetail>();
-  // what the import order needs: series before films, and popular genres before the rest
+  // what the import order needs: which media is chosen, and popular genres before the rest
   const meta = new Map<string, { series: boolean; priority: boolean }>();
 
   const priorityEnv = env.MLEGACYTV_PRIORITY_GENRES;
@@ -319,14 +320,15 @@ export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
       return null;
     },
 
-    order(ids) {
-      // series first (as before), and within series/films the popular genres ahead of the rest
+    order(ids, priority = "movies") {
+      // films (or series, when chosen) first; within each group the popular genres come before the rest
+      const moviesFirst = priority !== "series";
       const bucket = (id: string): number => {
         const known = meta.get(id);
         const series = known ? known.series : id.startsWith("e:") || id.startsWith("s:");
-        const priority = known ? known.priority : false;
-        if (series) return priority ? 0 : 1;
-        return priority ? 2 : 3;
+        const priorityGenre = known ? known.priority : false;
+        const chosen = moviesFirst ? !series : series;
+        return (chosen ? 0 : 2) + (priorityGenre ? 0 : 1);
       };
       return ids
         .map((id, index) => ({ id, index, bucket: bucket(id) }))

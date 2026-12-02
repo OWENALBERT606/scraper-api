@@ -210,9 +210,13 @@ test("Mlegacy ids identify films and series episodes", () => {
   assert.equal(mediaForId("s:123", "mlegacytv"), "series");
 });
 
-test("Mlegacy series episodes are queued before films in an all-media run", () => {
+test("Mlegacy films are queued before series episodes by default", () => {
   assert.deepEqual(
     orderMlegacyIds(["e:1", "m:1", "e:2", "m:2", "m:3"]),
+    ["m:1", "m:2", "m:3", "e:1", "e:2"]
+  );
+  assert.deepEqual(
+    orderMlegacyIds(["e:1", "m:1", "e:2", "m:2", "m:3"], "series"),
     ["e:1", "e:2", "m:1", "m:2", "m:3"]
   );
   assert.deepEqual(orderMlegacyIds(["e:1", "e:2"]), ["e:1", "e:2"]);
@@ -343,7 +347,7 @@ test("fill existing series queues only the episodes the platform is missing", as
   assert.match(result.items[0]?.reason ?? "", /season 2 episode 1/);
 });
 
-test("a normal MlegacyTV run fills existing-series gaps before new series and films", async () => {
+test("a normal MlegacyTV run imports films before new series and existing-series gaps", async () => {
   const seen: string[] = [];
   const details: Record<string, { title: string; vj?: string; playingurl: string; isFilm?: boolean; episode?: { base: string; season: number; episode: number } }> = {
     "e:gap": { title: "Queen of the South S2 E1", vj: "Junior", playingurl: "https://x.test/gap.mp4", episode: { base: "Queen of the South", season: 2, episode: 1 } },
@@ -377,7 +381,7 @@ test("a normal MlegacyTV run fills existing-series gaps before new series and fi
     { platform, store: {} as unknown as B2Store, source }
   );
   const result = await importer.run({ dryRun: true });
-  assert.deepEqual(seen, ["e:gap", "e:new", "m:1"]);
+  assert.deepEqual(seen, ["m:1", "e:gap", "e:new"]);
   assert.equal(result.counts.ready, 3);
 });
 
