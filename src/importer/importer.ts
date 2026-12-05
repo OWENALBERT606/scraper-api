@@ -40,6 +40,21 @@ export function orderMlegacyIds(ids: string[], priority: ImportPriority = "movie
   return priority === "series" ? [...series, ...movies] : [...movies, ...series];
 }
 
+/** Interleave movies and series so they are imported simultaneously.
+ * Takes one movie, then one series, repeating until exhausted. */
+export function interleaveMlegacyIds(ids: string[]): string[] {
+  const movies: string[] = [];
+  const series: string[] = [];
+  for (const id of ids) (mediaForId(id, "mlegacytv") === "series" ? series : movies).push(id);
+  const out: string[] = [];
+  const maxLen = Math.max(movies.length, series.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < movies.length) out.push(movies[i]);
+    if (i < series.length) out.push(series[i]);
+  }
+  return out;
+}
+
 export interface ImportItem {
   sourceId: string;
   title: string;
@@ -272,7 +287,11 @@ export class Importer {
       }
       if (this.source.name === "mlegacytv") {
         const relevant = this.media === "all" ? found.ids : found.ids.filter((id) => mediaForId(id, this.source.name) === this.media);
-        found.ids = this.source.order ? this.source.order(relevant, this.priority) : orderMlegacyIds(relevant, this.priority);
+        if (this.media === "all") {
+          found.ids = this.source.order ? this.source.order(relevant, "interleaved") : interleaveMlegacyIds(relevant);
+        } else {
+          found.ids = this.source.order ? this.source.order(relevant, this.priority) : orderMlegacyIds(relevant, this.priority);
+        }
       }
       const fresh = found.ids.filter((id) => !ledger.imported[id] && (ledger.failed[id]?.attempts ?? 0) < MAX_ATTEMPTS);
       // titles that used up their attempts never get another look unless retried; do that by themselves (after the
