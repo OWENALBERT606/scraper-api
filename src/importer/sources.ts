@@ -1,5 +1,6 @@
 import { fetchDashboard, fetchMovieDetail, searchContent } from "../scrapers/freewatch";
 import * as mltv from "../scrapers/mlegacytv";
+import * as unseen from "../scrapers/unseen.africa";
 import { cleanVj, normalizeTitle } from "./parse";
 import type { ImportPriority } from "./importer";
 
@@ -34,7 +35,7 @@ export interface ExistingSeries {
 }
 
 export interface Source {
-  name: "freewatch" | "mlegacytv";
+  name: "freewatch" | "mlegacytv" | "unseen";
   label: string;
   /** sent to the video host only if it refuses a request without it */
   referer: string;
@@ -340,6 +341,206 @@ export function mlegacySource(env: NodeJS.ProcessEnv = process.env): Source {
   };
 }
 
+export function unseenSource(env: NodeJS.ProcessEnv = process.env): Source {
+  // filled while discovering, so reading a detail later needs no further request
+  const details = new Map<string, SourceDetail>();
+  // what the import order needs: which media is chosen, and popular genres before the rest
+  const meta = new Map<string, { series: boolean; priority: boolean }>();
+
+  const priorityEnv = env.UNSEEN_PRIORITY_GENRES;
+  const priorityWords = (priorityEnv === undefined ? "action,adventure,thriller,family,horror,mystery,detective" : priorityEnv)
+    .split(",")
+    .map((g) => normalizeTitle(g))
+    .filter(Boolean);
+  const isPriorityGenre = (genres: string[] | undefined, category: string | undefined): boolean => {
+    const names = [...(genres ?? []), category ?? ""].map((g) => normalizeTitle(g)).filter(Boolean);
+    return priorityWords.some((word) => names.some((name) => name === word || name.includes(word)));
+  };
+
+  /** Every usable episode of a series, with the numbers and detail the importer needs. */
+  const seriesEpisodes = (full: unseen.UNTVSeriesDetail) => {
+    const out: { id: string; season: number; episode: number; detail: SourceDetail }[] = [];
+    full.seasons.forEach((season, si) => {
+      if (season.published === false) return;
+      const seasonNumber = season.order ?? (Number(/\d+/.exec(season.title)?.[0]) || si + 1);
+      season.episodes.forEach((ep, ei) => {
+        if (!ep.playingurl || ep.published === false) return;
+        const episodeNumber = ep.order ?? ei + 1;
+        const id = `e:${ep.id}`;
+        meta.set(id, { series: true, priority: isPriorityGenre(full.genre, full.category) });
+        out.push({
+          id,
+          season: seasonNumber,
+          episode: episodeNumber,
+          detail: {
+            title: `${full.title} S${seasonNumber} E${episodeNumber}`,
+            vj: full.vj_name,
+            playingurl: ep.playingurl,
+            duration: ep.runtime ? `${ep.runtime} min` : undefined,
+            image: ep.image || full.cover || full.image,
+            description: full.overview,
+            genreName: full.genre?.[0] || full.category || undefined,
+            year: full.release_date ? Number(full.release_date?.slice(0, 4)) : undefined,
+            episode: { base: full.title, season: seasonNumber, episode: episodeNumber, title: ep.title, overview: ep.overview },
+            tmdbId: numericTmdb(full.tmdb_id),
+          },
+        });
+      });
+    });
+    return out;
+  };
+
+  /** Reads one series with every season and episode into `details`. */
+  const readSeries = async (seriesId: string): Promise<void> => {
+    const full = await unseen.fetchSeries(seriesId).catch(() => null);
+    if (!full) return;
+    for (const ep of seriesEpisodes(full)) details.set(ep.id, ep.detail);
+  };
+
+
+  return {
+    name: "unseen",
+    label: "UnseenTV",
+    referer: "https://unseen.africa/",
+    missing: () => [
+      "UNSEEN_SUPABASE_URL",
+      "UNSEEN_SUPABASE_KEY",
+      ...unseen.playbackCredentialsMissing(),
+    ].filter((k) => !(env[k] ?? "").trim()),
+
+    async discover(note) {
+      details.clear();
+      meta.clear();
+      const PAGE = 1000;
+
+      // films
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await unseen.fetchCatalog({ type: "movies", limit: PAGE, offset });
+        for (const m of page.movies) {
+          if (!m.playingurl) continue;
+          const id = `m:${m.id}`;
+          meta.set(id, { series: false, priority: isPriorityGenre(m.genre, m.category) });
+          details.set(id, {
+            title: m.title,
+            vj: m.vj_name,
+            playingurl: m.playingurl,
+            duration: m.duration ? `${m.duration} min` : undefined,
+            image: m.cover || m.image,
+            description: m.overview,
+            genreName: m.genre[0] || m.category || undefined,
+            year: m.year,
+            tmdbId: m.tmdb_id,
+            isFilm: true,
+          });
+        }
+        note(`Reading UnseenTV films… ${details.size} found`);
+        if (page.movies.length < PAGE) break;
+      }
+
+      // series: every season and episode
+      const seriesList: unseen.UNTVSeries[] = [];
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await unseen.fetchCatalog({ type: "series", limit: PAGE, offset });
+        seriesList.push(...page.series);
+        if (page.series.length < PAGE) break;
+      }
+      let done = 0;
+      let next = 0;
+      const worker = async () => {
+        for (;;) {
+          const s = seriesList[next++];
+          if (!s) return;
+          note(`Reading UnseenTV series… ${++done} of ${seriesList.length}`);
+          await readSeries(s.id);
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, worker));
+      return { ids: [...details.keys()], groupSize: new Map() };
+    },
+
+    async missingEpisodes(series, note) {
+      const keyOf = (title: string, vj: string) => `${normalizeTitle(title)}|${normalizeTitle(unseen.cleanVj(vj))}`;
+      const byKey = new Map<string, unseen.UNTVSeries[]>();
+      const PAGE = 1000;
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await unseen.fetchCatalog({ type: "series", limit: PAGE, offset });
+        for (const s of page.series) {
+          const key = keyOf(s.title, s.vj_name);
+          const list = byKey.get(key) ?? [];
+          list.push(s);
+          byKey.set(key, list);
+        }
+        if (page.series.length < PAGE) break;
+      }
+
+      const ids = new Set<string>();
+      let checked = 0;
+      let next = 0;
+      const worker = async () => {
+        for (;;) {
+          const existing = series[next++];
+          if (!existing) return;
+          note(`Checking existing series for missing episodes (${++checked} of ${series.length})…`);
+          for (const candidate of byKey.get(keyOf(existing.title, existing.vjName)) ?? []) {
+            const full = await unseen.fetchSeries(candidate.id).catch(() => null);
+            if (!full) continue;
+            for (const ep of unseen.seriesEpisodes(full)) {
+              details.set(ep.id, ep.detail);
+              if (!existing.tree.get(ep.season)?.episodes.has(ep.episode)) ids.add(ep.id);
+            }
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, worker));
+      return [...ids];
+    },
+
+    async expand(ids) {
+      const out: string[] = [];
+      for (const id of ids) {
+        if (id.startsWith("s:")) {
+          const before = new Set(details.keys());
+          await readSeries(id.slice(2));
+          out.push(...[...details.keys()].filter((k) => !before.has(k) && k.startsWith("e:")));
+        } else out.push(id);
+      }
+      return out;
+    },
+
+    async detail(id) {
+      const known = details.get(id);
+      if (known) return { ...known, playingurl: await unseen.resolvePlaybackUrl(known.playingurl) };
+      // a single film asked for by id ("m:<uuid>") without a full discovery
+      if (id.startsWith("m:")) {
+        const m = await unseen.fetchMovie(id.slice(2));
+        if (!m || !m.playingurl) return null;
+        return { title: m.title, vj: m.vj_name, playingurl: await unseen.resolvePlaybackUrl(m.playingurl), duration: m.duration ? `${m.duration} min` : undefined, image: m.cover || m.image, description: m.overview, genreName: m.genre[0] || m.category || undefined, year: m.year, tmdbId: m.tmdb_id, isFilm: true };
+      }
+      return null;
+    },
+
+    order(ids, priority = "movies") {
+      // films (or series, when chosen) first; within each group the popular genres come before the rest
+      const moviesFirst = priority !== "series";
+      const bucket = (id: string): number => {
+        const known = meta.get(id);
+        const series = known ? known.series : id.startsWith("e:") || id.startsWith("s:");
+        const priorityGenre = known ? known.priority : false;
+        const chosen = moviesFirst ? !series : series;
+        return (chosen ? 0 : 2) + (priorityGenre ? 0 : 1);
+      };
+      return ids
+        .map((id, index) => ({ id, index, bucket: bucket(id) }))
+        .sort((a, b) => a.bucket - b.bucket || a.index - b.index)
+        .map((entry) => entry.id);
+    },
+
+    sections: async () => new Map<number, string>(),
+  };
+}
+
 export function sourceByName(name: string | undefined): Source {
-  return name === "mlegacytv" ? mlegacySource() : freewatchSource();
+  if (name === "mlegacytv") return mlegacySource();
+  if (name === "unseen") return unseenSource();
+  return freewatchSource();
 }
