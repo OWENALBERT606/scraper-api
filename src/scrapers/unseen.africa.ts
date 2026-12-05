@@ -227,4 +227,5 @@ export async function resolvePlaybackUrl(url: string | null | undefined, fetchIm
     }
     if (subscriptionFailures && lastError) {
       const noun = accounts.length === 1 ? "account" : "accounts";
-      throw new Er
+      throw new Error(`${subscriptionFailures} ${noun} have subscription issues`);
+    }
